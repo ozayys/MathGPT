@@ -30,12 +30,34 @@ def parse_model_response(response, show_thinking=False):
 
 def extract_final_answer(text):
     text = parse_model_response(text, show_thinking=False)
+    import re
+
     lowered = text.lower()
     for marker in ["cevap:", "final answer:", "answer:"]:
         idx = lowered.rfind(marker)
         if idx != -1:
-            return text[idx + len(marker):].strip()
-    return text.strip()
+            text = text[idx + len(marker):].strip()
+            break
+
+    cleaned = re.sub(r'<[^>]+>', '', text)
+    cleaned = re.sub(r'[*_#`]', '', cleaned)
+    cleaned = cleaned.strip()
+
+    fractions = re.findall(r'-?\d+\s*/\s*\d+', cleaned)
+    if fractions:
+        return fractions[-1].replace(" ", "")
+
+    numbers = re.findall(r'-?\d+(?:[.,]\d+)?', cleaned)
+    if numbers:
+        last = numbers[-1].replace(',', '.')
+        if '.' in last:
+            parts = last.split('.')
+            if len(parts[-1]) <= 2:
+                return last
+            return parts[0]
+        return last
+
+    return cleaned
 
 
 def _normalize_answer_text(text):
@@ -82,6 +104,20 @@ def summarize_results(rows):
     }
 
 
+def format_preview_row(item, show_thinking=False):
+    lines = [
+        "-" * 60,
+        f"Soru: {item['question']}",
+        f"Beklenen: {item['expected_answer']}",
+    ]
+    if show_thinking:
+        lines.append(f"Ham çıktı: {item['raw_response']}")
+    else:
+        lines.append(f"Tahmin: {item['predicted_answer']}")
+    lines.append(f"Doğru mu: {item['is_correct']}")
+    return "\n".join(lines)
+
+
 def load_eval_dataset(path):
     rows = []
     with open(path, "r", encoding="utf-8") as f:
@@ -101,7 +137,7 @@ def load_model_for_eval(base_model_id, adapter_path):
 
     model = AutoModelForCausalLM.from_pretrained(
         base_model_id,
-        torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
+        dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
         device_map="auto" if torch.cuda.is_available() else None,
         trust_remote_code=True,
     )
@@ -180,11 +216,7 @@ def main():
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     preview = rows[:5]
     for item in preview:
-        print("-" * 60)
-        print("Soru:", item["question"])
-        print("Beklenen:", item["expected_answer"])
-        print("Tahmin:", item["predicted_answer"])
-        print("Doğru mu:", item["is_correct"])
+        print(format_preview_row(item, show_thinking=args.show_thinking))
 
 
 if __name__ == "__main__":
