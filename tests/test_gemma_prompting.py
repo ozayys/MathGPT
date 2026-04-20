@@ -42,7 +42,7 @@ class GemmaPromptingTests(unittest.TestCase):
             ]
         }
 
-        result = train_module.create_prompt_formatting(example, tokenizer, config)
+        result = train_module.create_formatting_func(example, tokenizer, config)
 
         self.assertEqual(result["text"], "formatted")
         messages, kwargs = tokenizer.calls[0]

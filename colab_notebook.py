@@ -118,7 +118,7 @@ class TrainingConfig:
     LORA_TARGET_MODULES: List[str] = field(default_factory=lambda: [
         "q_proj", "v_proj", "k_proj", "o_proj",
         "gate_proj", "up_proj", "down_proj",
-        "embed_tokens",                  # Embedding layer'ı da eğit
+        # "embed_tokens"  # Embedding eğitimi büyük vocab ile (262k) belleği çok tüketir
     ])
     LORA_BIAS: str = "none"
     USE_LOFTQ: bool = False             # LoftQ quantization (isteğe bağlı)
@@ -342,12 +342,11 @@ def load_model_and_tokenizer(config: TrainingConfig):
             attn_implementation=attn_impl,
         )
     
-    # LoRA için hazırla
-    model = prepare_model_for_kbit_training(
-        model,
-        use_gradient_checkpointing=config.GRADIENT_CHECKPOINTING,
-        gradient_checkpointing_kwargs=config.GRADIENT_CHECKPOINTING_KWARGS,
-    )
+    # Gradient checkpointing (quantization olmadan da kullanılabilir)
+    if config.GRADIENT_CHECKPOINTING:
+        model.gradient_checkpointing_enable(
+            gradient_checkpointing_kwargs=config.GRADIENT_CHECKPOINTING_KWARGS
+        )
     
     # Bellek bilgisi
     gpu_mem = torch.cuda.memory_allocated() / 1e9

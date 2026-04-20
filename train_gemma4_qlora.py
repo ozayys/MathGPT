@@ -5,8 +5,8 @@ Türkçe Matematik CoT Eğitimi için
 Google Colab'de çalıştırılmalıdır.
 GPU: T4 (16GB) veya daha iyisi önerilir.
 
-Gerekli paketler:
-!pip install -U transformers peft accelerate bitsandbytes trl datasets torch
+Gerekli paketler (Colab'da torch'u GUNCELLEME - sadece transformers/peft kur):
+!pip install -q -U transformers peft accelerate bitsandbytes trl datasets
 """
 
 import os
@@ -14,10 +14,11 @@ import json
 import random
 import torch
 from datasets import Dataset
+from transformers import AutoTokenizer, AutoModelForCausalLM, BitsAndBytesConfig
 try:
-    from peft import LoraConfig, TaskType
+    from peft import LoraConfig, TaskType, get_peft_model, prepare_model_for_kbit_training
 except ImportError:
-    LoraConfig = TaskType = None
+    LoraConfig = TaskType = get_peft_model = prepare_model_for_kbit_training = None
 
 try:
     from trl import SFTTrainer, SFTConfig
@@ -34,17 +35,18 @@ class Config:
     MODEL_ID = "google/gemma-4-E2B-it"
     
     # Veri
-    DATA_PATH = "/content/turkish_gsm8k.jsonl"
+    DATA_PATH = "/content/drive/MyDrive/MathGPT/output/turkish_gsm8k.jsonl"
     MAX_SEQ_LENGTH = 1024
     
     # LoRA
-    LORA_R = 16
-    LORA_ALPHA = 32
+    LORA_R = 32
+    LORA_ALPHA = 64
     LORA_DROPOUT = 0.05
-    LORA_TARGET_MODULES = ["linear"]
+    # Gemma 4 text decoder hedefleri (language_model.layers.* altındaki projeksiyonlar)
+    LORA_TARGET_MODULES = ["q_proj", "v_proj", "k_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
     
     # Eğitim
-    EPOCHS = 3
+    EPOCHS = 5
     BATCH_SIZE = 4
     GRADIENT_ACCUMULATION = 4
     LEARNING_RATE = 2e-4
@@ -76,6 +78,17 @@ def set_seed(seed):
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+
+
+def create_formatting_func(example, tokenizer, config):
+    """Tek bir örneği chat template ile formatla."""
+    text = tokenizer.apply_chat_template(
+        example["messages"],
+        tokenize=False,
+        add_generation_prompt=False,
+        enable_thinking=config.ENABLE_THINKING,
+    )
+    return {"text": text}
 
 
 def split_records(records, eval_ratio, seed):
@@ -134,11 +147,13 @@ def train(config):
     train_dataset, eval_dataset = load_and_prepare_data(config)
     
     # LoRA yapılandırması
+    # target_modules None bırakılırsa PEFT model_type'a göre otomatik seçer.
+    # Gemma 4'te vision/audio encoder'daki Gemma4ClippableLinear desteklenmiyor,
+    # bu yüzden PEFT'in built-in gemma4 mapping'ini (q_proj, v_proj) kullan.
     lora_config = LoraConfig(
         r=config.LORA_R,
         lora_alpha=config.LORA_ALPHA,
         lora_dropout=config.LORA_DROPOUT,
-        target_modules=config.LORA_TARGET_MODULES,
         task_type=TaskType.CAUSAL_LM,
         bias="none",
     )
@@ -149,6 +164,30 @@ def train(config):
     print(f"  Dropout: {config.LORA_DROPOUT}")
     print(f"  Hedef modüller: {config.LORA_TARGET_MODULES}")
     
+    # Tokenizer yükle
+    tokenizer = AutoTokenizer.from_pretrained(config.MODEL_ID, trust_remote_code=True)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+        tokenizer.padding_side = "right"
+    
+    # Model yükle (T4 için 4-bit quantization)
+    bnb_config = BitsAndBytesConfig(
+        load_in_4bit=True,
+        bnb_4bit_compute_dtype=torch.float16,
+        bnb_4bit_use_double_quant=True,
+        bnb_4bit_quant_type="nf4",
+    )
+    model = AutoModelForCausalLM.from_pretrained(
+        config.MODEL_ID,
+        quantization_config=bnb_config,
+        device_map="auto",
+        trust_remote_code=True,
+        dtype=torch.float16,
+    )
+    model = prepare_model_for_kbit_training(model)
+    model = get_peft_model(model, lora_config)
+    model.print_trainable_parameters()  # Eğitilebilir parametre sayısını göster
+    
     # SFTConfig oluştur
     sft_config = SFTConfig(
         output_dir="/tmp/gemma4_training_tmp",
@@ -158,27 +197,40 @@ def train(config):
         learning_rate=config.LEARNING_RATE,
         lr_scheduler_type=config.LR_SCHEDULER_TYPE,
         warmup_ratio=config.WARMUP_RATIO,
-        fp16=config.FP16,
-        bf16=config.BF16,
+        fp16=False,  # T4'te BF16 desteği yok, mixed precision sorun çıkarıyor
+        bf16=False,
         logging_steps=config.LOGGING_STEPS,
-        save_strategy="no",
+        save_strategy="epoch",  # eval_strategy ile eşleşmeli
         eval_strategy="epoch",
+        load_best_model_at_end=True,
+        metric_for_best_model="eval_loss",
+        greater_is_better=False,
         optim="adamw_torch",
         gradient_checkpointing=True,
         gradient_checkpointing_kwargs={"use_reentrant": False},
         report_to="tensorboard",
-        max_grad_norm=1.0,
+        max_grad_norm=0.0,  # Gradient clipping kapalı (T4 BF16 sorunu)
         weight_decay=0.01,
         max_length=config.MAX_SEQ_LENGTH,
     )
     
+    # Veriyi thinking formatlı metne dönüştür (chat template bypass)
+    def format_func(example):
+        user = example["messages"][0]["content"]
+        assistant = example["messages"][1]["content"]
+        text = f"<|turn>user\n{user}<turn|>\n<|turn>model\n{assistant}<turn|>\n"
+        return {"text": text}
+    
+    train_dataset = train_dataset.map(format_func, remove_columns=train_dataset.column_names)
+    eval_dataset = eval_dataset.map(format_func, remove_columns=eval_dataset.column_names)
+    
     # SFTTrainer oluştur
     trainer = SFTTrainer(
-        model=config.MODEL_ID,
+        model=model,
+        processing_class=tokenizer,
         train_dataset=train_dataset,
         eval_dataset=eval_dataset,
         args=sft_config,
-        peft_config=lora_config,
     )
     
     # Eğitimi başlat
@@ -203,7 +255,7 @@ def train(config):
     os.makedirs(drive_path, exist_ok=True)
     
     trainer.save_model(drive_path)
-    trainer.processing_class.save_pretrained(drive_path)
+    tokenizer.save_pretrained(drive_path)
     
     # /tmp'deki geçici dosyaları sil
     if os.path.exists("/tmp/gemma4_training_tmp"):

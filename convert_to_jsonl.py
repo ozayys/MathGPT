@@ -178,7 +178,8 @@ def process_gsm8k_turkish_dataset(output_file):
 
         record = {
             "messages": [
-                {"role": "user", "content": problem},
+                {"role": "system", "content": "Sen bir Türkçe matematik öğretmenisin. Soruları sadece Türkçe düşün, adım adım çözümle ve sonunda cevabı Türkçe olarak ver. Çözüm adımlarını düşünce bloğu içinde yaz, sonra cevabı ayrıca belirt."},
+                {"role": "user", "content": question},
                 {"role": "assistant", "content": assistant_content}
             ]
         }
@@ -214,9 +215,15 @@ def process_turkish_gsm8k_direct(output_file):
             parts = answer.split('####')
             reasoning_part = parts[0].strip()
             final_answer = parts[1].strip() if len(parts) > 1 else ''
-            assistant_content = f"Soruyu adım adım çözelim. {normalize_final_answer(reasoning_part)} Cevap: {normalize_final_answer(final_answer)}"
+            reasoning_clean = normalize_final_answer(reasoning_part)
+            answer_clean = normalize_final_answer(final_answer)
+            assistant_content = f"<|channel>thought\nSoruyu Türkçe adım adım çözelim:\n\n1) Verilenleri belirleyelim.\n2) Hesaplamaları yapalım.\n{reasoning_clean}\n<channel|>\nCevap: {answer_clean}"
         else:
-            assistant_content = f"Soruyu adım adım çözelim. {normalize_final_answer(answer)}"
+            reasoning_clean = normalize_final_answer(answer)
+            # Cevap olarak son sayıyı çıkar
+            numbers = re.findall(r'\d+(?:[.,]\d+)?', reasoning_clean)
+            final_answer = numbers[-1] if numbers else reasoning_clean
+            assistant_content = f"<|channel>thought\nSoruyu Türkçe adım adım çözelim:\n\n1) Verilenleri belirleyelim.\n2) Hesaplamaları yapalım.\n{reasoning_clean}\n<channel|>\nCevap: {final_answer}"
 
         record = {
             "messages": [
