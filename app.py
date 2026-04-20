@@ -92,10 +92,12 @@ def main():
     with st.sidebar:
         st.header("⚙️ Ayarlar")
 
+        st.markdown("📦 Model: `ozayyyy23/gemma4-turkish-math-cot`")
+
         adapter_path = st.text_input(
-            "Adapter Path",
-            value="./gemma4_turkish_math_lora",
-            help="Eğitilmiş LoRA adapter'ının yolu",
+            "Adapter Path (HF Repo ID veya local)",
+            value="ozayyyy23/gemma4-turkish-math-cot",
+            help="Hugging Face repo ID veya yerel klasör yolu",
         )
 
         base_model = st.text_input(
